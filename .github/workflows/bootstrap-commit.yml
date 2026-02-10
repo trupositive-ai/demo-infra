@@ -1,0 +1,111 @@
+name: "Bootstrap: Commit each subscription separately"
+
+# ──────────────────────────────────────────────────────────────────────────────
+# This workflow is for the initial bootstrap ONLY.
+# It creates one commit per subscription so that CI/CD history
+# tracks each subscription's infra creation as a separate change.
+#
+# Run manually from the Actions tab. Uses a temporary branch, then creates a PR.
+# ──────────────────────────────────────────────────────────────────────────────
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_branch:
+        description: "Branch to base the bootstrap on"
+        required: true
+        default: "main"
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  bootstrap:
+    name: "Bootstrap per-subscription commits"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.base_branch }}
+          fetch-depth: 0
+
+      - name: Configure git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+      - name: Create bootstrap branch
+        run: |
+          BRANCH="bootstrap/subscription-infra-$(date +%Y%m%d%H%M%S)"
+          git checkout -b "$BRANCH"
+          echo "BRANCH=$BRANCH" >> "$GITHUB_ENV"
+
+      - name: Commit modules (shared infra)
+        run: |
+          git add modules/
+          git commit -m "infra(modules): add shared Terraform modules
+
+          Add reusable modules for:
+          - landing_zone: resource groups per subscription
+          - log_analytics: Log Analytics Workspace
+          - sentinel: Microsoft Sentinel
+          - storage: Storage Account
+          - synapse: Synapse Workspace
+          - data_factory: Data Factory
+          - cognitive_services: Cognitive Services
+          - backup: Recovery Services Vault
+          - azure_maps: Azure Maps
+          - sql_database: SQL Database
+          - databricks: Databricks Workspace
+          - functions: Function App (Premium)"
+
+      - name: Commit each subscription separately
+        run: |
+          for sub_dir in subscriptions/*/; do
+            sub_name=$(basename "$sub_dir")
+            git add "$sub_dir"
+            git commit -m "infra($sub_name): bootstrap subscription infrastructure
+
+          Subscription: $sub_name
+          Generated from FinOps billing path analysis.
+          Includes landing zone and detected platform resources."
+            echo "Committed: $sub_name"
+          done
+
+      - name: Commit CI/CD and supporting files
+        run: |
+          git add .github/ scripts/ .gitignore README.md || true
+          git commit -m "ci: add GitHub Actions workflows for per-subscription Terraform
+
+          - terraform-plan.yml: runs plan on PR for changed subscriptions
+          - terraform-apply.yml: runs apply on merge to main
+          - bootstrap-commit.yml: one-time bootstrap workflow" || true
+
+      - name: Push branch
+        run: git push -u origin "$BRANCH"
+
+      - name: Create PR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh pr create \
+            --title "Bootstrap: Per-subscription infrastructure from FinOps data" \
+            --body "## Summary
+
+          This PR bootstraps Terraform infrastructure for all subscriptions derived from FinOps billing path analysis.
+
+          **Each subscription is committed separately** so CI/CD history tracks each subscription's infra creation as an independent change.
+
+          ### Subscriptions included
+          $(ls -1 subscriptions/ | sed 's/^/- /')
+
+          ### Modules included
+          $(ls -1 modules/ | sed 's/^/- /')
+
+          ## Test plan
+          - [ ] Review generated terraform.tfvars per subscription
+          - [ ] Verify module references are correct
+          - [ ] Run \`terraform validate\` on a sample subscription
+          - [ ] Confirm CI plan output looks reasonable" \
+            --base "${{ github.event.inputs.base_branch }}"
